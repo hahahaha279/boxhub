@@ -1,0 +1,202 @@
+-- [[ boxhub v1.6 - The Ultimate All-In-One (Complete Integration) ]] --
+
+local Players = game:GetService("Players")
+local LP = Players.LocalPlayer
+local Camera = workspace.CurrentCamera
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local FindFirstChild = game.FindFirstChild
+
+-- ===== UI Library (Orion jadpy/suki version) =====
+local OrionLib = loadstring(game:HttpGet("https://raw.githubusercontent.com/jadpy/suki/refs/heads/main/orion"))()
+
+-- ===== グローバル設定統合 =====
+_G.AimbotEnabled = false
+_G.SilentAimEnabled = false
+_G.SilentAimRange = 300 -- 範囲を拡張
+_G.TriggerBotEnabled = false
+_G.TriggerDelay = 0.1
+_G.ESPEnabled = false
+_G.AimRange = 150
+_G.AimPart = "Head"
+_G.AimStrength = 0.25
+_G.WalkSpeed = 16
+_G.JumpPower = 50
+_G.SpeedEnabled = false
+_G.JumpEnabled = false
+_G.Noclip = false
+_G.InfJump = false
+_G.FlyEnabled = false
+_G.FullBright = false
+_G.SpinBot = false
+_G.RainbowUI = true
+_G.AntiKick = false
+
+local LockedPlayer = nil
+local lastTapTime = 0
+local LastTriggerTime = 0
+local DOUBLE_TAP_TIME = 0.35
+
+-- FOV円
+local FOVCircle = Drawing.new("Circle")
+FOVCircle.Thickness = 1
+FOVCircle.Filled = false
+FOVCircle.Transparency = 1
+
+-- ===== ヘルパー関数 =====
+local function GetDirection(Origin, Position)
+    return (Position - Origin).Unit * (Origin - Position).Magnitude
+end
+
+local function GetClosestPlayer()
+    if LockedPlayer and LockedPlayer.Character and LockedPlayer.Character:FindFirstChild(_G.AimPart) then
+        local _, onScreen = Camera:WorldToViewportPoint(LockedPlayer.Character[_G.AimPart].Position)
+        if onScreen then return LockedPlayer end
+    end
+
+    local target, shortestDistance = nil, _G.AimRange
+    for _, v in pairs(Players:GetPlayers()) do
+        if v ~= LP and v.Character and FindFirstChild(v.Character, _G.AimPart) then
+            local pos, onScreen = Camera:WorldToViewportPoint(v.Character[_G.AimPart].Position)
+            if onScreen then
+                local mousePos = Vector2.new(Camera.ViewportSize.X / 2, Camera.ViewportSize.Y / 2)
+                local distance = (Vector2.new(pos.X, pos.Y) - mousePos).Magnitude
+                if distance < shortestDistance then
+                    target = v
+                    shortestDistance = distance
+                end
+            end
+        end
+    end
+    return target
+end
+
+-- ===== タップロック (iOS) =====
+UserInputService.TouchStarted:Connect(function(touch, gp)
+    if gp or not _G.AimbotEnabled then return end
+    local now = tick()
+    if now - lastTapTime <= DOUBLE_TAP_TIME then
+        LockedPlayer = nil
+        OrionLib:MakeNotification({Name = "boxhub", Content = "Lock Released", Time = 2})
+        lastTapTime = 0
+        return
+    end
+    lastTapTime = now
+    local closest, dist = nil, 100
+    for _, p in pairs(Players:GetPlayers()) do
+        if p ~= LP and p.Character and p.Character:FindFirstChild(_G.AimPart) then
+            local pos, onScreen = Camera:WorldToViewportPoint(p.Character[_G.AimPart].Position)
+            if onScreen then
+                local d = (Vector2.new(pos.X, pos.Y) - Vector2.new(touch.Position.X, touch.Position.Y)).Magnitude
+                if d < dist then dist = d closest = p end
+            end
+        end
+    end
+    if closest then
+        LockedPlayer = closest
+        OrionLib:MakeNotification({Name = "boxhub", Content = "Locked on: "..closest.Name, Time = 2})
+    end
+end)
+
+-- ===== メインループ (Heartbeat/RenderStepped) =====
+RunService.Heartbeat:Connect(function()
+    local char = LP.Character
+    if not char then return end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    local hrp = char:FindFirstChild("HumanoidRootPart")
+    if not hum or not hrp then return end
+
+    -- 移動設定
+    if _G.SpeedEnabled then hum.WalkSpeed = _G.WalkSpeed end
+    if _G.JumpEnabled then hum.JumpPower = _G.JumpPower end
+    if _G.Noclip then
+        for _, v in ipairs(char:GetDescendants()) do
+            if v:IsA("BasePart") then v.CanCollide = false end
+        end
+    end
+    if _G.FlyEnabled then hrp.Velocity = Vector3.new(0, 2, 0) end
+    if _G.SpinBot then hrp.CFrame = hrp.CFrame * CFrame.Angles(0, math.rad(50), 0) end
+
+    -- Trigger Bot
+    if _G.TriggerBotEnabled and tick() - LastTriggerTime >= _G.TriggerDelay then
+        local target = GetClosestPlayer()
+        if target then
+            pcall(function() mouse1click() end)
+            LastTriggerTime = tick()
+        end
+    end
+end)
+
+RunService.RenderStepped:Connect(function()
+    local target = GetClosestPlayer()
+    local color = Color3.fromHSV(tick() % 5 / 5, 1, 1)
+
+    -- FOV & Visuals
+    FOVCircle.Visible = _G.ShowFOV
+    FOVCircle.Radius = _G.AimRange
+    FOVCircle.Position = Vector2.new(Camera.ViewportSize.X / 2, Camera.ViewportSize.Y / 2)
+    if _G.RainbowUI then FOVCircle.Color = color end
+
+    -- Magnet Aimbot
+    if _G.AimbotEnabled and target and target.Character:FindFirstChild(_G.AimPart) then
+        local targetCF = CFrame.lookAt(Camera.CFrame.Position, target.Character[_G.AimPart].Position)
+        Camera.CFrame = Camera.CFrame:Lerp(targetCF, _G.AimStrength)
+    end
+end)
+
+-- ===== Silent Aim Hook (Raycast Hijack) =====
+local mt = getrawmetatable(game)
+setreadonly(mt, false)
+local oldNamecall = mt.__namecall
+mt.__namecall = newcclosure(function(self, ...)
+    local method = getnamecallmethod()
+    local args = {...}
+    if _G.AntiKick and method == "Kick" then return nil end
+    if _G.SilentAimEnabled and not checkcaller() and (method == "Raycast" or method == "FindPartOnRayWithIgnoreList") then
+        local target = GetClosestPlayer()
+        if target then
+            return target.Character[_G.AimPart], target.Character[_G.AimPart].Position
+        end
+    end
+    return oldNamecall(self, unpack(args))
+end)
+
+-- ===== UI Window =====
+local Window = OrionLib:MakeWindow({Name = "boxhub v1.6 🌈", HidePremium = false, SaveConfig = true})
+OrionLib.Theme = {
+    Main = Color3.fromRGB(18, 18, 25),
+    Second = Color3.fromRGB(24, 24, 34),
+    Stroke = Color3.fromRGB(0, 120, 200),
+    Divider = Color3.fromRGB(0, 170, 255),
+    Text = Color3.fromRGB(255, 255, 255),
+    TextDark = Color3.fromRGB(180, 180, 200),
+}
+
+-- ===== Tabs =====
+local CombatTab = Window:MakeTab({Name = "Combat", Icon = "rbxassetid://4483345998"})
+local PlayerTab = Window:MakeTab({Name = "Player", Icon = "rbxassetid://4483345998"})
+local VisualTab = Window:MakeTab({Name = "Visuals", Icon = "rbxassetid://4483345998"})
+
+-- Combat Settings
+CombatTab:AddToggle({Name = "Aimbot (Magnet)", Default = false, Callback = function(v) _G.AimbotEnabled = v end})
+CombatTab:AddSlider({Name = "Aim Strength", Min = 0.05, Max = 1, Default = 0.25, Increment = 0.01, Callback = function(v) _G.AimStrength = v end})
+CombatTab:AddToggle({Name = "Silent Aim", Default = false, Callback = function(v) _G.SilentAimEnabled = v end})
+CombatTab:AddToggle({Name = "Trigger Bot", Default = false, Callback = function(v) _G.TriggerBotEnabled = v end})
+CombatTab:AddSlider({Name = "Trigger Delay", Min = 0.01, Max = 0.5, Default = 0.1, Increment = 0.01, Callback = function(v) _G.TriggerDelay = v end})
+
+-- Player Settings
+PlayerTab:AddSlider({Name = "WalkSpeed", Min = 16, Max = 500, Default = 16, Increment = 1, Callback = function(v) _G.WalkSpeed = v end})
+PlayerTab:AddToggle({Name = "Speed Enabled", Default = false, Callback = function(v) _G.SpeedEnabled = v end})
+PlayerTab:AddSlider({Name = "JumpPower", Min = 50, Max = 500, Default = 50, Increment = 1, Callback = function(v) _G.JumpPower = v end})
+PlayerTab:AddToggle({Name = "Jump Enabled", Default = false, Callback = function(v) _G.JumpEnabled = v end})
+PlayerTab:AddToggle({Name = "Noclip", Default = false, Callback = function(v) _G.Noclip = v end})
+PlayerTab:AddToggle({Name = "Spin Bot", Default = false, Callback = function(v) _G.SpinBot = v end})
+PlayerTab:AddToggle({Name = "Anti-Kick", Default = false, Callback = function(v) _G.AntiKick = v end})
+
+-- Visual Settings
+VisualTab:AddToggle({Name = "Show FOV Circle", Default = false, Callback = function(v) _G.ShowFOV = v end})
+VisualTab:AddSlider({Name = "FOV Range", Min = 30, Max = 800, Default = 150, Increment = 10, Callback = function(v) _G.AimRange = v end})
+VisualTab:AddToggle({Name = "Rainbow UI", Default = true, Callback = function(v) _G.RainbowUI = v end})
+
+OrionLib:Init()
+OrionLib:MakeNotification({Name = "boxhub v1.6", Content = "Systems Integrated Successfully!", Time = 5})
