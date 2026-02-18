@@ -1,0 +1,212 @@
+-- [[ boxhub v2.0 - The Final Destroyer (All-In-One Integration) ]] --
+
+local Players = game:GetService("Players")
+local LP = Players.LocalPlayer
+local Camera = workspace.CurrentCamera
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local FindFirstChild = game.FindFirstChild
+
+-- ===== UI Library (jadpy/suki version) =====
+local OrionLib = loadstring(game:HttpGet("https://raw.githubusercontent.com/jadpy/suki/refs/heads/main/orion"))()
+
+-- ===== グローバル設定統合 =====
+_G.AimbotEnabled = false
+_G.SilentAimEnabled = false -- Wallbang兼任
+_G.AimRange = 400
+_G.AimStrength = 0.5
+_G.AimPart = "Head"
+_G.ShowFOV = true
+_G.RainbowUI = true
+_G.HitboxSize = 2
+_G.AutoFarm = false
+_G.Headless = false
+_G.Noclip = false
+_G.SpeedEnabled = false
+_G.WalkSpeed = 16
+_G.SkeletonESP = false
+_G.BoneThickness = 2
+_G.XrayEnabled = false
+_G.AltitudeMeter = true
+
+-- 変数管理
+local LockedPlayer = nil
+local lastTapTime = 0
+local DOUBLE_TAP_TIME = 0.35
+local Skeletons = {}
+local BoneStructure = {
+    {"Head", "UpperTorso"}, {"UpperTorso", "LowerTorso"},
+    {"UpperTorso", "LeftUpperArm"}, {"LeftUpperArm", "LeftLowerArm"}, {"LeftLowerArm", "LeftHand"},
+    {"UpperTorso", "RightUpperArm"}, {"RightUpperArm", "RightLowerArm"}, {"RightLowerArm", "RightHand"},
+    {"LowerTorso", "LeftUpperLeg"}, {"LeftUpperLeg", "LeftLowerLeg"}, {"LeftLowerLeg", "LeftFoot"},
+    {"LowerTorso", "RightUpperLeg"}, {"RightUpperLeg", "RightLowerLeg"}, {"RightLowerLeg", "RightFoot"}
+}
+
+-- ===== ドローイングオブジェクト準備 =====
+local FOVCircle = Drawing.new("Circle")
+FOVCircle.Thickness = 2
+FOVCircle.Transparency = 1
+FOVCircle.Visible = false
+
+local AltitudeGui = Drawing.new("Text")
+AltitudeGui.Size = 20
+AltitudeGui.Outline = true
+AltitudeGui.Visible = false
+
+-- ===== 骨ESP 関数 =====
+local function CreateSkeleton(player)
+    if player == LP then return end
+    local skeleton = {Lines = {}, Player = player}
+    for i = 1, #BoneStructure do
+        local line = Drawing.new("Line")
+        line.Visible = false
+        line.Transparency = 1
+        table.insert(skeleton.Lines, line)
+    end
+    Skeletons[player] = skeleton
+end
+
+local function RemoveSkeleton(player)
+    if Skeletons[player] then
+        for _, line in pairs(Skeletons[player].Lines) do line:Remove() end
+        Skeletons[player] = nil
+    end
+end
+
+for _, p in pairs(Players:GetPlayers()) do CreateSkeleton(p) end
+Players.PlayerAdded:Connect(CreateSkeleton)
+Players.PlayerRemoving:Connect(RemoveSkeleton)
+
+-- ===== コアロジック関数 =====
+local function GetClosestPlayer()
+    local target, shortestDistance = nil, _G.AimRange
+    for _, v in pairs(Players:GetPlayers()) do
+        if v ~= LP and v.Character and FindFirstChild(v.Character, _G.AimPart) then
+            local pos, onScreen = Camera:WorldToViewportPoint(v.Character[_G.AimPart].Position)
+            if onScreen then
+                local mousePos = Vector2.new(Camera.ViewportSize.X / 2, Camera.ViewportSize.Y / 2)
+                local distance = (Vector2.new(pos.X, pos.Y) - mousePos).Magnitude
+                if distance < shortestDistance then
+                    target = v
+                    shortestDistance = distance
+                end
+            end
+        end
+    end
+    return target
+end
+
+-- ===== メインループ =====
+RunService.RenderStepped:Connect(function()
+    local target = GetClosestPlayer()
+    local hue = tick() % 5 / 5
+    local color = Color3.fromHSV(hue, 1, 1)
+
+    -- FOV & 高度メーター
+    FOVCircle.Visible = _G.ShowFOV
+    FOVCircle.Radius = _G.AimRange
+    FOVCircle.Position = Vector2.new(Camera.ViewportSize.X / 2, Camera.ViewportSize.Y / 2)
+    FOVCircle.Color = color
+
+    if _G.AltitudeMeter and LP.Character and LP.Character:FindFirstChild("HumanoidRootPart") then
+        local ray = Ray.new(LP.Character.HumanoidRootPart.Position, Vector3.new(0, -500, 0))
+        local _, pos = workspace:FindPartOnRayWithIgnoreList(ray, {LP.Character})
+        AltitudeGui.Visible = true
+        AltitudeGui.Text = "ALT: " .. math.floor(LP.Character.HumanoidRootPart.Position.Y - pos.Y)
+        AltitudeGui.Position = Vector2.new(30, Camera.ViewportSize.Y - 50)
+        AltitudeGui.Color = color
+    else
+        AltitudeGui.Visible = false
+    end
+
+    -- 骨ESP更新
+    for player, skeleton in pairs(Skeletons) do
+        local char = player.Character
+        if _G.SkeletonESP and char and char:FindFirstChild("Humanoid") and char.Humanoid.Health > 0 then
+            for i, bone in pairs(BoneStructure) do
+                local partA, partB = char:FindFirstChild(bone[1]), char:FindFirstChild(bone[2])
+                if partA and partB then
+                    local posA, osA = Camera:WorldToViewportPoint(partA.Position)
+                    local posB, osB = Camera:WorldToViewportPoint(partB.Position)
+                    local line = skeleton.Lines[i]
+                    if osA and osB then
+                        line.From, line.To = Vector2.new(posA.X, posA.Y), Vector2.new(posB.X, posB.Y)
+                        line.Color, line.Thickness, line.Visible = color, _G.BoneThickness, true
+                    else line.Visible = false end
+                end
+            end
+        else
+            for _, l in pairs(skeleton.Lines) do l.Visible = false end
+        end
+    end
+
+    -- 特殊機能 (Headless, Hitbox, AutoFarm)
+    if _G.Headless and LP.Character and LP.Character:FindFirstChild("Head") then
+        LP.Character.Head.Transparency = 1
+        LP.Character.Head.CanCollide = false
+    end
+
+    for _, v in pairs(Players:GetPlayers()) do
+        if v ~= LP and v.Character and v.Character:FindFirstChild("HumanoidRootPart") then
+            v.Character.HumanoidRootPart.Size = Vector3.new(_G.HitboxSize, _G.HitboxSize, _G.HitboxSize)
+            v.Character.HumanoidRootPart.Transparency = 0.8
+        end
+    end
+
+    if _G.AutoFarm and target and LP.Character:FindFirstChild("HumanoidRootPart") then
+        LP.Character.HumanoidRootPart.CFrame = target.Character.HumanoidRootPart.CFrame * CFrame.new(0, 0, 5)
+    end
+
+    if _G.AimbotEnabled and target then
+        Camera.CFrame = Camera.CFrame:Lerp(CFrame.lookAt(Camera.CFrame.Position, target.Character[_G.AimPart].Position), _G.AimStrength)
+    end
+end)
+
+-- ===== Hook (Silent Aim / Wallbang / Anti-Kick) =====
+local mt = getrawmetatable(game)
+setreadonly(mt, false)
+local oldNamecall = mt.__namecall
+mt.__namecall = newcclosure(function(self, ...)
+    local method = getnamecallmethod()
+    if method == "Kick" and _G.AntiKick then return nil end
+    if _G.SilentAimEnabled and not checkcaller() and (method == "Raycast" or method == "FindPartOnRayWithIgnoreList") then
+        local target = GetClosestPlayer()
+        if target then return target.Character[_G.AimPart], target.Character[_G.AimPart].Position end
+    end
+    return oldNamecall(self, ...)
+end)
+
+-- ===== UI WINDOW =====
+local Window = OrionLib:MakeWindow({Name = "boxhub v2.0 👑", HidePremium = false, SaveConfig = true})
+OrionLib.Theme = {
+    Main = Color3.fromRGB(18, 18, 25), Second = Color3.fromRGB(24, 24, 34),
+    Stroke = Color3.fromRGB(0, 120, 200), Divider = Color3.fromRGB(0, 170, 255),
+    Text = Color3.fromRGB(255, 255, 255), TextDark = Color3.fromRGB(180, 180, 200),
+}
+
+local Combat = Window:MakeTab({Name = "Combat", Icon = "rbxassetid://4483345998"})
+local Visual = Window:MakeTab({Name = "Visual", Icon = "rbxassetid://4483345998"})
+local Utility = Window:MakeTab({Name = "Utility", Icon = "rbxassetid://4483345998"})
+
+Combat:AddToggle({Name = "Aimbot", Default = false, Callback = function(v) _G.AimbotEnabled = v end})
+Combat:AddToggle({Name = "Silent Aim (Wallbang)", Default = false, Callback = function(v) _G.SilentAimEnabled = v end})
+Combat:AddSlider({Name = "Hitbox Size", Min = 2, Max = 25, Default = 2, Increment = 1, Callback = function(v) _G.HitboxSize = v end})
+Combat:AddToggle({Name = "Auto Farm", Default = false, Callback = function(v) _G.AutoFarm = v end})
+
+Visual:AddToggle({Name = "Skeleton ESP (Rainbow)", Default = false, Callback = function(v) _G.SkeletonESP = v end})
+Visual:AddSlider({Name = "Bone Thickness", Min = 1, Max = 10, Default = 2, Increment = 1, Callback = function(v) _G.BoneThickness = v end})
+Visual:AddToggle({Name = "X-Ray Mode", Default = false, Callback = function(v) 
+    _G.XrayEnabled = v
+    for _, obj in pairs(workspace:GetDescendants()) do
+        if obj:IsA("BasePart") and not Players:GetPlayerFromCharacter(obj.Parent) then
+            obj.Transparency = v and 0.5 or 0
+        end
+    end
+end})
+
+Utility:AddToggle({Name = "Headless (Anti-Headshot)", Default = false, Callback = function(v) _G.Headless = v end})
+Utility:AddToggle({Name = "Noclip", Default = false, Callback = function(v) _G.Noclip = v end})
+Utility:AddSlider({Name = "Speed", Min = 16, Max = 500, Default = 16, Increment = 1, Callback = function(v) _G.WalkSpeed = v end})
+Utility:AddToggle({Name = "Speed Enabled", Default = false, Callback = function(v) _G.SpeedEnabled = v end})
+
+OrionLib:Init()
